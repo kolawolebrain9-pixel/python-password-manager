@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KeyFort — Encrypted Python Password Manager</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Lock / Setup Gate -->
+  <section id="auth-screen" class="auth-screen">
+    <div class="auth-card">
+      <div class="auth-logo">🔐</div>
+      <h1>KeyFort Vault</h1>
+      <p id="auth-subtitle" class="muted">Zero-knowledge local vault · scrypt + ChaCha20-Poly1305</p>
+
+      <form id="auth-form" class="form">
+        <div class="field">
+          <label for="master-pw">Master Password</label>
+          <input type="password" id="master-pw" placeholder="Enter master password" required autocomplete="current-password" />
+        </div>
+        <div class="field hidden" id="confirm-wrap">
+          <label for="master-pw-confirm">Confirm Master Password</label>
+          <input type="password" id="master-pw-confirm" placeholder="Re-enter master password" autocomplete="new-password" />
+        </div>
+        <p id="auth-error" class="error-text hidden"></p>
+        <button type="submit" id="btn-auth-submit" class="btn btn-primary btn-full">Unlock Vault</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- Main Unlocked Vault Shell -->
+  <div id="vault-shell" class="layout hidden">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="logo">🔐</div>
+        <div>
+          <h1>KeyFort</h1>
+          <p class="muted" id="lock-countdown">Auto-lock active</p>
+        </div>
+      </div>
+
+      <button id="btn-new-entry" class="btn btn-primary btn-full">+ New Entry</button>
+
+      <nav class="nav-block">
+        <h3>Vault</h3>
+        <button class="nav-item active" data-filter="all">All Items</button>
+        <button class="nav-item" data-filter="favorites">⭐ Favorites</button>
+      </nav>
+
+      <nav class="nav-block">
+        <h3>Categories</h3>
+        <div id="cat-nav"></div>
+      </nav>
+
+      <nav class="nav-block">
+        <h3>Tools</h3>
+        <button class="nav-item" id="btn-open-gen">🎲 Password Generator</button>
+        <button class="nav-item" id="btn-open-audit">🛡️ Security Health Audit</button>
+        <button class="nav-item" id="btn-open-security">⚙️ Backup &amp; Master Key</button>
+      </nav>
+
+      <div class="side-footer">
+        <button id="btn-lock" class="btn btn-danger btn-full">🔒 Lock Vault Now</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <input type="search" id="search-input" placeholder="Search titles, usernames, URLs, or notes..." />
+        <span id="clipboard-badge" class="clip-badge hidden"></span>
+        <button id="btn-theme" class="btn btn-ghost btn-sm">☀️</button>
+      </header>
+
+      <section id="entries-list" class="entries-list"></section>
+    </main>
+  </div>
+
+  <!-- Entry Modal -->
+  <div id="entry-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop"></div>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="entry-modal-title">New Vault Entry</h2>
+        <button id="btn-close-entry" class="icon-btn">✕</button>
+      </div>
+      <form id="entry-form" class="form">
+        <input type="hidden" id="entry-id" />
+        <div class="form-row">
+          <div class="field grow">
+            <label for="e-title">Title *</label>
+            <input type="text" id="e-title" placeholder="GitHub, Gmail, AWS..." required />
+          </div>
+          <div class="field">
+            <label for="e-category">Category</label>
+            <select id="e-category"></select>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="field grow">
+            <label for="e-user">Username / Email</label>
+            <input type="text" id="e-user" placeholder="you@example.com" />
+          </div>
+          <div class="field grow">
+            <label for="e-url">Website URL</label>
+            <input type="text" id="e-url" placeholder="https://github.com" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="e-pass">Password</label>
+          <div class="inline-row">
+            <input type="text" id="e-pass" class="grow mono" placeholder="Strong unique password" />
+            <button type="button" id="btn-inline-gen" class="btn btn-ghost btn-sm">🎲 Generate</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="e-totp">2FA TOTP Secret or <code>otpauth://</code> URI (optional)</label>
+          <input type="text" id="e-totp" class="mono" placeholder="e.g. JBSWY3DPEHPK3PXP" />
+        </div>
+        <div class="field">
+          <label for="e-notes">Encrypted Notes</label>
+          <textarea id="e-notes" rows="2" placeholder="Recovery codes, security questions..."></textarea>
+        </div>
+        <label class="check-row">
+          <input type="checkbox" id="e-fav" /> Mark as favorite
+        </label>
+        <div class="modal-foot">
+          <button type="button" id="btn-cancel-entry" class="btn btn-ghost">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Encrypted</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Generator Modal -->
+  <div id="gen-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop"></div>
+    <div class="modal-card modal-sm">
+      <div class="modal-head">
+        <h2>🎲 Password Generator</h2>
+        <button id="btn-close-gen" class="icon-btn">✕</button>
+      </div>
+      <div class="form">
+        <div class="gen-output mono" id="gen-result">—</div>
+        <div class="muted" id="gen-strength">Strength: —</div>
+        <div class="inline-row">
+          <button type="button" id="btn-gen-pw" class="btn btn-primary btn-sm">Random Password</button>
+          <button type="button" id="btn-gen-phrase" class="btn btn-ghost btn-sm">Passphrase</button>
+          <button type="button" id="btn-gen-copy" class="btn btn-ghost btn-sm">📋 Copy</button>
+        </div>
+        <div class="field">
+          <label for="gen-len">Length: <strong id="gen-len-val">20</strong></label>
+          <input type="range" id="gen-len" min="10" max="48" value="20" />
+        </div>
+        <label class="check-row"><input type="checkbox" id="gen-sym" checked /> Include symbols</label>
+        <label class="check-row"><input type="checkbox" id="gen-no-ambig" /> Exclude ambiguous (I, l, 1, O, 0)</label>
+      </div>
+    </div>
+  </div>
+
+  <!-- Security Health Audit Modal -->
+  <div id="audit-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop"></div>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>🛡️ Password Health Audit</h2>
+        <button id="btn-close-audit" class="icon-btn">✕</button>
+      </div>
+      <div id="audit-body"></div>
+    </div>
+  </div>
+
+  <!-- Backup & Master Password Modal -->
+  <div id="sec-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop"></div>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>⚙️ Encrypted Backup &amp; Master Password</h2>
+        <button id="btn-close-sec" class="icon-btn">✕</button>
+      </div>
+      <div class="form">
+        <div class="sec-box">
+          <h3>Encrypted Vault Backup</h3>
+          <p class="muted">Exports your encrypted <code>.kf</code> vault file directly (never plaintext).</p>
+          <div class="inline-row" style="margin-top:8px;">
+            <button id="btn-download-backup" class="btn btn-primary btn-sm">⬇ Download Encrypted Backup</button>
+            <label class="btn btn-ghost btn-sm">
+              ⬆ Merge Backup (.kf)
+              <input type="file" id="input-restore" accept=".kf,.json" hidden />
+            </label>
+          </div>
+        </div>
+
+        <form id="change-master-form" class="sec-box form">
+          <h3>Change Master Password</h3>
+          <input type="password" id="cm-current" placeholder="Current master password" required />
+          <input type="password" id="cm-new" placeholder="New master password (min 8 chars)" required />
+          <button type="submit" class="btn btn-primary btn-sm">Re-Encrypt Vault</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
