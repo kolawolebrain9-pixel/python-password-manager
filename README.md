@@ -1,36 +1,34 @@
-# Python Password Manager (KeyFort)
+# KeyFort Swiss Vault (`python-password-manager`)
 
-A zero-dependency, locally encrypted Python password manager featuring **RFC 8439 ChaCha20-Poly1305 AEAD**, memory-hard **`scrypt` key derivation**, built-in **RFC 6238 TOTP 2FA**, a **Password Health Audit**, and a localhost-only **Web UI + CLI**.
+A FastAPI localhost-only password manager powered by **Argon2id (64 MiB)** key derivation, **`cryptography` AES-256-GCM** authenticated encryption, **RFC 6238 TOTP 2FA**, **Chrome/Bitwarden CSV import**, **Have I Been Pwned k-Anonymity breach checks**, and a Deep Spruce & Muted Brass 3-pane Swiss Vault UI.
 
 ## Security Architecture
 
-- **Authenticated Encryption**: Pure-Python **RFC 8439 ChaCha20-Poly1305** AEAD (verified against the official RFC 8439 Section 2.8.2 test vector) with random 96-bit nonces and authenticated headers (`KEYFORT-VAULT-V1`).
-- **Memory-Hard KDF**: `hashlib.scrypt` (`N=32768, r=8, p=1`) with unique 128-bit salts on every save and master-password rotation.
-- **Zero Plaintext on Disk**: Vault files (`*.kf`) are written atomically (`fsync` + `os.replace`) with owner-only `0600` file permissions.
-- **Session & Auto-Lock**: Strictly bound to `127.0.0.1` localhost with random session tokens (`X-Vault-Token`), automatic idle lock (default 5 minutes), and **20-second clipboard auto-clear**.
+- **Authenticated Encryption (`keyfort-v2`)**: Audited `cryptography.hazmat.primitives.ciphers.aead.AESGCM` (AES-256-GCM) with random 96-bit nonces and authenticated headers (`KEYFORT-VAULT-V2`), plus backwards-compatible decryption of legacy `keyfort-v1` (scrypt + ChaCha20-Poly1305) vaults.
+- **Memory-Hard KDF**: `argon2-cffi` **Argon2id** (`t=3, m=64 MiB, p=2`) with fresh 128-bit salts on every save and master-password rotation.
+- **Zero Plaintext on Disk**: Encrypted `.kf` vault files are written atomically (`fsync` + `os.replace`) with owner-only `0600` file permissions.
+- **Localhost Isolation & Auto-Lock**: Strictly bound to `127.0.0.1`, sets `Cache-Control: no-store` on all API routes, issues ephemeral `X-Vault-Token` session headers, auto-locks on idle timeout, and clears sensitive clipboard values after 20 seconds.
 
 ## Features
 
-- **Password & Passphrase Generator**: Cryptographically secure (`secrets`) random passwords and Diceware-style passphrases with real-time entropy scoring.
-- **Built-in 2FA Authenticator (TOTP)**: Accepts Base32 secrets or `otpauth://totp/...` URIs and displays live 6-digit RFC 6238 codes with countdown timers.
-- **Security Health Audit**: Calculates a 0–100 vault score and flags weak, reused, stale (>180 days), and non-2FA accounts.
-- **Encrypted Backup & Restore**: Download and merge encrypted `.kf` vault backups without ever exposing plaintext.
-- **Dual Interface**: Local Web UI (`python3 app.py web`) and CLI (`init`, `list`, `generate`, `audit`, `totp`).
+- **3-Pane Swiss Vault UI**: Left navigation rail + middle credential directory + right inspector with live password strength bars, notes, reveal toggle, and 20s clipboard auto-clear.
+- **Built-in 2FA Authenticator**: Accepts Base32 secrets or `otpauth://totp/...` URIs and displays live 6-digit RFC 6238 TOTP codes with countdown bars.
+- **CSV Migration Importer**: Drag/upload or paste Chrome, Edge, Brave, or Bitwarden CSV exports directly into your encrypted vault.
+- **Breach Check (HIBP k-Anonymity)**: Queries Pwned Passwords using only the first 5 characters of a SHA-1 digest so your passwords never leave your machine.
+- **FastAPI OpenAPI Docs**: Interactive Pydantic v2 Swagger UI at `/docs`.
 
-## Quick Start
-
-Requires **Python 3.10+** (zero third-party packages required).
+## Setup & Run
 
 ```bash
-git clone https://github.com/kolawolebrain9-pixel/python-password-manager.git
-cd python-password-manager
-python3 app.py web
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python app.py web
 ```
 
-Opens at `http://127.0.0.1:8005`.
+Opens locally at `http://127.0.0.1:8005` (`http://127.0.0.1:8005/docs`).
 
-## Running Tests
+## Tests
 
 ```bash
-python3 -m unittest discover -s tests -v
+.venv/bin/pytest -v tests/test_vault.py
 ```

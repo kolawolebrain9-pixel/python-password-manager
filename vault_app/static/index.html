@@ -1,207 +1,475 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="spruce">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>KeyFort — Encrypted Python Password Manager</title>
+  <title>KeyFort · Encrypted Swiss Vault</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <!-- Lock / Setup Gate -->
-  <section id="auth-screen" class="auth-screen">
-    <div class="auth-card">
-      <div class="auth-logo">🔐</div>
-      <h1>KeyFort Vault</h1>
-      <p id="auth-subtitle" class="muted">Zero-knowledge local vault · scrypt + ChaCha20-Poly1305</p>
-
-      <form id="auth-form" class="form">
-        <div class="field">
-          <label for="master-pw">Master Password</label>
-          <input type="password" id="master-pw" placeholder="Enter master password" required autocomplete="current-password" />
+  <!-- Vault Gate View (Shown when uninitialized or locked) -->
+  <main id="gate-view" class="gate-shell">
+    <section class="gate-card">
+      <div class="gate-brand">
+        <div class="vault-seal" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+          </svg>
         </div>
-        <div class="field hidden" id="confirm-wrap">
-          <label for="master-pw-confirm">Confirm Master Password</label>
-          <input type="password" id="master-pw-confirm" placeholder="Re-enter master password" autocomplete="new-password" />
-        </div>
-        <p id="auth-error" class="error-text hidden"></p>
-        <button type="submit" id="btn-auth-submit" class="btn btn-primary btn-full">Unlock Vault</button>
-      </form>
-    </div>
-  </section>
-
-  <!-- Main Unlocked Vault Shell -->
-  <div id="vault-shell" class="layout hidden">
-    <aside class="sidebar">
-      <div class="brand">
-        <div class="logo">🔐</div>
         <div>
-          <h1>KeyFort</h1>
-          <p class="muted" id="lock-countdown">Auto-lock active</p>
+          <h1>KeyFort Swiss Vault</h1>
+          <p id="gate-cipher-spec" class="cipher-spec">Argon2id (64 MiB) + AES-256-GCM · Localhost Only</p>
         </div>
       </div>
 
-      <button id="btn-new-entry" class="btn btn-primary btn-full">+ New Entry</button>
+      <p id="gate-subtitle" class="gate-subtitle">Checking local vault status...</p>
 
-      <nav class="nav-block">
-        <h3>Vault</h3>
-        <button class="nav-item active" data-filter="all">All Items</button>
-        <button class="nav-item" data-filter="favorites">⭐ Favorites</button>
+      <div id="gate-error" class="error-banner" role="alert" hidden>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="10"></circle>
+          <line x1="12" y1="8" x2="12" y2="12"></line>
+          <line x1="12" y1="16" x2="12.01" y2="16"></line>
+        </svg>
+        <span id="gate-error-text"></span>
+      </div>
+
+      <form id="gate-form" novalidate>
+        <div class="field-group">
+          <label for="gate-password">Master Password</label>
+          <input id="gate-password" type="password" autocomplete="current-password" required placeholder="Enter master password" />
+        </div>
+        <div id="gate-confirm-group" class="field-group" hidden>
+          <label for="gate-confirm-password">Confirm Master Password</label>
+          <input id="gate-confirm-password" type="password" autocomplete="new-password" placeholder="Re-enter master password (min 8 chars)" />
+        </div>
+        <button id="gate-submit-btn" class="primary-btn full-width" type="submit">Unlock Vault</button>
+      </form>
+
+      <div class="gate-footer">
+        <a href="/docs" target="_blank" rel="noopener">API Docs</a>
+        <button id="gate-theme-toggle" class="text-btn" type="button">Switch Theme</button>
+      </div>
+    </section>
+  </main>
+
+  <!-- 3-Pane Unlocked Workspace -->
+  <div id="workspace-view" class="vault-shell" hidden>
+    <!-- Left Rail -->
+    <aside class="rail">
+      <div class="rail-header">
+        <div class="vault-seal small" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+          </svg>
+        </div>
+        <div>
+          <div class="rail-title">KeyFort</div>
+          <div class="rail-sub">Swiss Vault</div>
+        </div>
+      </div>
+
+      <div class="lock-status-box">
+        <div class="lock-row">
+          <span class="lock-label">Auto-Lock</span>
+          <code id="lock-countdown">05:00</code>
+        </div>
+        <button id="lock-vault-btn" class="secondary-btn full-width" type="button">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+          </svg>
+          Lock Vault
+        </button>
+      </div>
+
+      <nav class="rail-nav" aria-label="Workspace sections">
+        <button class="nav-item is-active" type="button" data-view="vault">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"></path>
+          </svg>
+          All Entries
+        </button>
+        <button class="nav-item" type="button" data-view="audit">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+          </svg>
+          Security Audit
+        </button>
+        <button class="nav-item" type="button" data-view="generator">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="23 4 23 10 17 10"></polyline>
+            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+          </svg>
+          Generator
+        </button>
+        <button class="nav-item" type="button" data-view="import">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="7 10 12 15 17 10"></polyline>
+            <line x1="12" y1="15" x2="12" y2="3"></line>
+          </svg>
+          Import &amp; Backup
+        </button>
       </nav>
 
-      <nav class="nav-block">
-        <h3>Categories</h3>
-        <div id="cat-nav"></div>
-      </nav>
+      <div class="rail-section-label">Filter</div>
+      <div class="category-list" id="category-list"></div>
 
-      <nav class="nav-block">
-        <h3>Tools</h3>
-        <button class="nav-item" id="btn-open-gen">🎲 Password Generator</button>
-        <button class="nav-item" id="btn-open-audit">🛡️ Security Health Audit</button>
-        <button class="nav-item" id="btn-open-security">⚙️ Backup &amp; Master Key</button>
-      </nav>
-
-      <div class="side-footer">
-        <button id="btn-lock" class="btn btn-danger btn-full">🔒 Lock Vault Now</button>
+      <div class="rail-footer">
+        <a class="ghost-btn" href="/docs" target="_blank" rel="noopener">API Docs</a>
+        <button id="theme-toggle" class="icon-btn" type="button" title="Toggle Deep Spruce / Alabaster Ledger">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="5"></circle>
+            <line x1="12" y1="1" x2="12" y2="3"></line>
+            <line x1="12" y1="21" x2="12" y2="23"></line>
+            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+            <line x1="1" y1="12" x2="3" y2="12"></line>
+            <line x1="21" y1="12" x2="23" y2="12"></line>
+            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+          </svg>
+        </button>
       </div>
     </aside>
 
-    <main class="main">
-      <header class="topbar">
-        <input type="search" id="search-input" placeholder="Search titles, usernames, URLs, or notes..." />
-        <span id="clipboard-badge" class="clip-badge hidden"></span>
-        <button id="btn-theme" class="btn btn-ghost btn-sm">☀️</button>
-      </header>
+    <!-- Main Workspace Area -->
+    <div class="main-area">
+      <!-- Clipboard countdown banner -->
+      <div id="clipboard-banner" class="clipboard-banner" hidden>
+        <span>Sensitive value copied — clipboard clears automatically in <strong id="clipboard-timer">20s</strong></span>
+        <button id="clear-clipboard-now-btn" class="text-btn" type="button">Clear Now</button>
+      </div>
 
-      <section id="entries-list" class="entries-list"></section>
-    </main>
+      <div id="workspace-error" class="error-banner" role="alert" hidden>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="10"></circle>
+          <line x1="12" y1="8" x2="12" y2="12"></line>
+          <line x1="12" y1="16" x2="12.01" y2="16"></line>
+        </svg>
+        <span id="workspace-error-text"></span>
+      </div>
+
+      <!-- VAULT 2-COLUMN PANE (Directory + Inspector) -->
+      <section id="view-vault" class="vault-split">
+        <div class="directory-pane">
+          <div class="directory-header">
+            <div class="search-box">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="8"></circle>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+              </svg>
+              <input id="search-input" type="search" placeholder="Search credentials..." aria-label="Search vault entries" />
+            </div>
+            <button id="new-entry-btn" class="primary-btn" type="button">+ New Entry</button>
+          </div>
+          <div id="entries-list" class="entries-list"></div>
+          <div id="entries-empty" class="empty-pane" hidden>
+            <p>No entries match your filter. Click <strong>+ New Entry</strong> or import a Chrome/Bitwarden CSV.</p>
+          </div>
+        </div>
+
+        <div class="inspector-pane">
+          <div id="inspector-empty" class="empty-pane">
+            <div class="vault-seal large" aria-hidden="true">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"></path>
+              </svg>
+            </div>
+            <h2>Select a Credential</h2>
+            <p>Choose an entry on the left to inspect passwords, copy 2FA TOTP codes, or check for known data breaches.</p>
+          </div>
+
+          <div id="inspector-card" class="inspector-content" hidden>
+            <div class="inspector-head">
+              <div class="inspector-title-wrap">
+                <div id="insp-monogram" class="monogram lg">GH</div>
+                <div>
+                  <div class="insp-badges">
+                    <span id="insp-category" class="badge">Login</span>
+                    <span id="insp-fav-badge" class="badge badge-brass" hidden>Favorite</span>
+                  </div>
+                  <h2 id="insp-title">Entry Title</h2>
+                </div>
+              </div>
+              <div class="inspector-actions">
+                <button id="insp-edit-btn" class="secondary-btn" type="button">Edit</button>
+                <button id="insp-delete-btn" class="ghost-btn danger-hover" type="button">Delete</button>
+              </div>
+            </div>
+
+            <div class="detail-field">
+              <label>Username / Email</label>
+              <div class="detail-row">
+                <code id="insp-username">—</code>
+                <button id="copy-username-btn" class="ghost-btn" type="button">Copy</button>
+              </div>
+            </div>
+
+            <div class="detail-field">
+              <label>Password</label>
+              <div class="detail-row">
+                <code id="insp-password" class="secret-mono">••••••••••••</code>
+                <div class="row-btns">
+                  <button id="reveal-password-btn" class="ghost-btn" type="button">Reveal</button>
+                  <button id="copy-password-btn" class="secondary-btn" type="button">Copy</button>
+                </div>
+              </div>
+              <div class="strength-bar-wrap">
+                <div class="strength-track"><div id="insp-strength-fill" class="strength-fill"></div></div>
+                <span id="insp-strength-label" class="strength-label">—</span>
+              </div>
+            </div>
+
+            <div id="insp-totp-box" class="totp-box" hidden>
+              <div class="totp-head">
+                <span>2FA Authenticator (TOTP)</span>
+                <code id="insp-totp-rem">30s</code>
+              </div>
+              <div class="totp-code-row">
+                <strong id="insp-totp-code" class="totp-digits">000 000</strong>
+                <button id="copy-totp-btn" class="secondary-btn" type="button">Copy Code</button>
+              </div>
+              <div class="totp-track"><div id="insp-totp-bar" class="totp-fill"></div></div>
+            </div>
+
+            <div class="detail-field">
+              <label>Website URL</label>
+              <div class="detail-row">
+                <a id="insp-url" class="url-link" href="#" target="_blank" rel="noopener">—</a>
+              </div>
+            </div>
+
+            <div class="detail-field">
+              <label>Breach Intelligence (HIBP k-Anonymity)</label>
+              <div class="detail-row">
+                <span id="hibp-result-text" class="muted-small">Sends only 5-char SHA-1 prefix locally.</span>
+                <button id="hibp-check-btn" class="secondary-btn" type="button">Check Breach</button>
+              </div>
+            </div>
+
+            <div id="insp-notes-box" class="detail-field" hidden>
+              <label>Secure Notes</label>
+              <pre id="insp-notes" class="notes-block"></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECURITY AUDIT VIEW -->
+      <section id="view-audit" class="subview" hidden>
+        <div class="subview-header">
+          <div>
+            <h1>Security Health Audit</h1>
+            <p class="muted-small">Real-time entropy, reuse, age, and 2FA coverage diagnostics.</p>
+          </div>
+          <button id="refresh-audit-btn" class="secondary-btn" type="button">Re-Run Audit</button>
+        </div>
+        <div class="audit-kpis">
+          <article class="kpi-card">
+            <span>Vault Score</span>
+            <strong id="audit-score">—</strong>
+          </article>
+          <article class="kpi-card">
+            <span>Weak Passwords</span>
+            <strong id="audit-weak">0</strong>
+          </article>
+          <article class="kpi-card">
+            <span>Reused Passwords</span>
+            <strong id="audit-reused">0</strong>
+          </article>
+          <article class="kpi-card">
+            <span>Missing 2FA</span>
+            <strong id="audit-no2fa">0</strong>
+          </article>
+        </div>
+        <div id="audit-findings" class="audit-findings"></div>
+      </section>
+
+      <!-- GENERATOR VIEW -->
+      <section id="view-generator" class="subview" hidden>
+        <div class="subview-header">
+          <div>
+            <h1>Cryptographic Generator</h1>
+            <p class="muted-small">Backed by OS CSPRNG (`secrets`) with live entropy estimation.</p>
+          </div>
+        </div>
+        <div class="panel generator-card">
+          <div class="gen-output-box">
+            <code id="gen-output" class="gen-output">—</code>
+            <div class="gen-actions">
+              <button id="gen-copy-btn" class="secondary-btn" type="button">Copy</button>
+              <button id="gen-use-btn" class="primary-btn" type="button">Create Entry</button>
+            </div>
+          </div>
+          <div class="gen-strength-row">
+            <span id="gen-strength-badge" class="badge badge-brass">—</span>
+          </div>
+          <div class="gen-controls">
+            <div class="mode-pills">
+              <button class="filter-pill is-active" type="button" data-gen-mode="password">Random Password</button>
+              <button class="filter-pill" type="button" data-gen-mode="passphrase">Diceware Passphrase</button>
+            </div>
+            <div id="gen-password-opts" class="opts-grid">
+              <label class="range-label">
+                <span>Length: <strong id="gen-len-val">20</strong></span>
+                <input id="gen-length" type="range" min="8" max="64" value="20" />
+              </label>
+              <label class="check-label"><input id="gen-upper" type="checkbox" checked /> Uppercase (A–Z)</label>
+              <label class="check-label"><input id="gen-lower" type="checkbox" checked /> Lowercase (a–z)</label>
+              <label class="check-label"><input id="gen-digits" type="checkbox" checked /> Digits (0–9)</label>
+              <label class="check-label"><input id="gen-symbols" type="checkbox" checked /> Symbols (!@#$)</label>
+              <label class="check-label"><input id="gen-no-ambiguous" type="checkbox" /> Exclude ambiguous (Il1O0)</label>
+            </div>
+            <div id="gen-phrase-opts" class="opts-grid" hidden>
+              <label class="range-label">
+                <span>Word Count: <strong id="gen-words-val">4</strong></span>
+                <input id="gen-words" type="range" min="3" max="10" value="4" />
+              </label>
+              <label class="check-label"><input id="gen-cap" type="checkbox" checked /> Capitalize words</label>
+              <label class="check-label"><input id="gen-num" type="checkbox" checked /> Include digit suffix</label>
+            </div>
+            <button id="gen-regenerate-btn" class="primary-btn" type="button">Regenerate Secret</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- IMPORT & BACKUP VIEW -->
+      <section id="view-import" class="subview" hidden>
+        <div class="subview-header">
+          <div>
+            <h1>Import, Encrypted Backup &amp; Master Key</h1>
+            <p class="muted-small">Migrate cleanly from Chrome, Edge, Brave, or Bitwarden CSV exports.</p>
+          </div>
+        </div>
+        <div class="import-grid">
+          <div class="panel">
+            <h2>Import Browser / Manager CSV</h2>
+            <p class="muted-small">Supports Chrome (`name,url,username,password,note`) and Bitwarden (`name,login_uri,login_username,login_password,login_totp`) CSV columns.</p>
+            <div class="field-group" style="margin-top:0.85rem;">
+              <label class="secondary-btn file-btn">
+                Upload CSV File
+                <input id="csv-file-input" type="file" accept=".csv,text/csv" hidden />
+              </label>
+            </div>
+            <div class="field-group">
+              <label for="csv-paste-area">Or Paste CSV Contents</label>
+              <textarea id="csv-paste-area" rows="6" placeholder="name,url,username,password,note&#10;GitHub,https://github.com,dev@example.com,Sup3r$ecret123,Primary"></textarea>
+            </div>
+            <button id="import-csv-btn" class="primary-btn" type="button">Import CSV Entries</button>
+          </div>
+
+          <div class="panel">
+            <h2>Encrypted Vault Backup (`.kf`)</h2>
+            <p class="muted-small">Export or merge an Argon2id + AES-256-GCM encrypted KeyFort backup.</p>
+            <div class="backup-btns" style="margin:0.9rem 0 1.3rem;">
+              <button id="export-backup-btn" class="secondary-btn" type="button">Download Encrypted Backup</button>
+            </div>
+
+            <h3>Rotate Master Password</h3>
+            <form id="rotate-pw-form">
+              <div class="field-group">
+                <label for="rot-current">Current Master Password</label>
+                <input id="rot-current" type="password" required />
+              </div>
+              <div class="field-group">
+                <label for="rot-new">New Master Password (min 8 chars)</label>
+                <input id="rot-new" type="password" minlength="8" required />
+              </div>
+              <button class="secondary-btn" type="submit">Update Master Password</button>
+            </form>
+          </div>
+        </div>
+      </section>
+    </div>
   </div>
 
-  <!-- Entry Modal -->
-  <div id="entry-modal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-backdrop"></div>
-    <div class="modal-card">
-      <div class="modal-head">
-        <h2 id="entry-modal-title">New Vault Entry</h2>
-        <button id="btn-close-entry" class="icon-btn">✕</button>
+  <!-- Create / Edit Entry Modal -->
+  <div id="entry-modal" class="modal-backdrop" hidden>
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="entry-modal-title">
+      <div class="modal-header">
+        <h3 id="entry-modal-title">New Vault Entry</h3>
+        <button id="close-entry-modal-btn" class="icon-btn" type="button" aria-label="Close entry dialog">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
       </div>
-      <form id="entry-form" class="form">
-        <input type="hidden" id="entry-id" />
-        <div class="form-row">
-          <div class="field grow">
-            <label for="e-title">Title *</label>
-            <input type="text" id="e-title" placeholder="GitHub, Gmail, AWS..." required />
+      <form id="entry-form" novalidate>
+        <div class="two-col">
+          <div class="field-group">
+            <label for="form-title">Title</label>
+            <input id="form-title" type="text" required placeholder="GitHub Production" />
           </div>
-          <div class="field">
-            <label for="e-category">Category</label>
-            <select id="e-category"></select>
-          </div>
-        </div>
-        <div class="form-row">
-          <div class="field grow">
-            <label for="e-user">Username / Email</label>
-            <input type="text" id="e-user" placeholder="you@example.com" />
-          </div>
-          <div class="field grow">
-            <label for="e-url">Website URL</label>
-            <input type="text" id="e-url" placeholder="https://github.com" />
+          <div class="field-group">
+            <label for="form-category">Category</label>
+            <select id="form-category">
+              <option value="Login">Login</option>
+              <option value="Finance">Finance</option>
+              <option value="Work">Work</option>
+              <option value="Social">Social</option>
+              <option value="Developer">Developer</option>
+              <option value="Wi-Fi">Wi-Fi</option>
+              <option value="Secure Note">Secure Note</option>
+            </select>
           </div>
         </div>
-        <div class="field">
-          <label for="e-pass">Password</label>
-          <div class="inline-row">
-            <input type="text" id="e-pass" class="grow mono" placeholder="Strong unique password" />
-            <button type="button" id="btn-inline-gen" class="btn btn-ghost btn-sm">🎲 Generate</button>
+        <div class="field-group">
+          <label for="form-username">Username / Email</label>
+          <input id="form-username" type="text" placeholder="engineer@company.com" />
+        </div>
+        <div class="field-group">
+          <label for="form-password">Password</label>
+          <div class="input-with-btn">
+            <input id="form-password" type="text" placeholder="Paste or generate secret" />
+            <button id="form-gen-btn" class="secondary-btn" type="button">Generate</button>
           </div>
         </div>
-        <div class="field">
-          <label for="e-totp">2FA TOTP Secret or <code>otpauth://</code> URI (optional)</label>
-          <input type="text" id="e-totp" class="mono" placeholder="e.g. JBSWY3DPEHPK3PXP" />
+        <div class="two-col">
+          <div class="field-group">
+            <label for="form-url">Website URL</label>
+            <input id="form-url" type="url" placeholder="https://github.com" />
+          </div>
+          <div class="field-group">
+            <label for="form-totp">2FA TOTP Secret or otpauth:// URI</label>
+            <input id="form-totp" type="text" placeholder="JBSWY3DPEHPK3PXP" />
+          </div>
         </div>
-        <div class="field">
-          <label for="e-notes">Encrypted Notes</label>
-          <textarea id="e-notes" rows="2" placeholder="Recovery codes, security questions..."></textarea>
+        <div class="field-group">
+          <label for="form-notes">Notes</label>
+          <textarea id="form-notes" rows="3" placeholder="Recovery codes or security notes..."></textarea>
         </div>
-        <label class="check-row">
-          <input type="checkbox" id="e-fav" /> Mark as favorite
+        <label class="check-label" style="margin-bottom:1rem;">
+          <input id="form-favorite" type="checkbox" /> Pin as Favorite
         </label>
-        <div class="modal-foot">
-          <button type="button" id="btn-cancel-entry" class="btn btn-ghost">Cancel</button>
-          <button type="submit" class="btn btn-primary">Save Encrypted</button>
+        <div class="modal-actions">
+          <button id="cancel-entry-modal-btn" class="ghost-btn" type="button">Cancel</button>
+          <button class="primary-btn" type="submit">Save Entry</button>
         </div>
       </form>
     </div>
   </div>
 
-  <!-- Generator Modal -->
-  <div id="gen-modal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-backdrop"></div>
-    <div class="modal-card modal-sm">
-      <div class="modal-head">
-        <h2>🎲 Password Generator</h2>
-        <button id="btn-close-gen" class="icon-btn">✕</button>
-      </div>
-      <div class="form">
-        <div class="gen-output mono" id="gen-result">—</div>
-        <div class="muted" id="gen-strength">Strength: —</div>
-        <div class="inline-row">
-          <button type="button" id="btn-gen-pw" class="btn btn-primary btn-sm">Random Password</button>
-          <button type="button" id="btn-gen-phrase" class="btn btn-ghost btn-sm">Passphrase</button>
-          <button type="button" id="btn-gen-copy" class="btn btn-ghost btn-sm">📋 Copy</button>
-        </div>
-        <div class="field">
-          <label for="gen-len">Length: <strong id="gen-len-val">20</strong></label>
-          <input type="range" id="gen-len" min="10" max="48" value="20" />
-        </div>
-        <label class="check-row"><input type="checkbox" id="gen-sym" checked /> Include symbols</label>
-        <label class="check-row"><input type="checkbox" id="gen-no-ambig" /> Exclude ambiguous (I, l, 1, O, 0)</label>
+  <!-- Delete Confirmation Modal -->
+  <div id="delete-modal" class="modal-backdrop" hidden>
+    <div class="modal-dialog small-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
+      <h3 id="delete-modal-title">Delete Vault Entry</h3>
+      <p id="delete-modal-copy" class="muted-copy"></p>
+      <div class="modal-actions">
+        <button id="cancel-delete-btn" class="ghost-btn" type="button">Cancel</button>
+        <button id="confirm-delete-btn" class="danger-btn" type="button">Delete Entry</button>
       </div>
     </div>
   </div>
 
-  <!-- Security Health Audit Modal -->
-  <div id="audit-modal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-backdrop"></div>
-    <div class="modal-card">
-      <div class="modal-head">
-        <h2>🛡️ Password Health Audit</h2>
-        <button id="btn-close-audit" class="icon-btn">✕</button>
-      </div>
-      <div id="audit-body"></div>
-    </div>
-  </div>
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <!-- Backup & Master Password Modal -->
-  <div id="sec-modal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-backdrop"></div>
-    <div class="modal-card">
-      <div class="modal-head">
-        <h2>⚙️ Encrypted Backup &amp; Master Password</h2>
-        <button id="btn-close-sec" class="icon-btn">✕</button>
-      </div>
-      <div class="form">
-        <div class="sec-box">
-          <h3>Encrypted Vault Backup</h3>
-          <p class="muted">Exports your encrypted <code>.kf</code> vault file directly (never plaintext).</p>
-          <div class="inline-row" style="margin-top:8px;">
-            <button id="btn-download-backup" class="btn btn-primary btn-sm">⬇ Download Encrypted Backup</button>
-            <label class="btn btn-ghost btn-sm">
-              ⬆ Merge Backup (.kf)
-              <input type="file" id="input-restore" accept=".kf,.json" hidden />
-            </label>
-          </div>
-        </div>
-
-        <form id="change-master-form" class="sec-box form">
-          <h3>Change Master Password</h3>
-          <input type="password" id="cm-current" placeholder="Current master password" required />
-          <input type="password" id="cm-new" placeholder="New master password (min 8 chars)" required />
-          <button type="submit" class="btn btn-primary btn-sm">Re-Encrypt Vault</button>
-        </form>
-      </div>
-    </div>
-  </div>
-
-  <div id="toast" class="toast hidden"></div>
   <script src="/app.js"></script>
 </body>
 </html>

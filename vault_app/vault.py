@@ -12,8 +12,16 @@ import time
 import uuid
 from typing import Any
 
-from .crypto import SCRYPT_N, open_vault, seal_vault
+from .crypto import (
+    ARGON2_MEMORY,
+    ARGON2_PARALLELISM,
+    ARGON2_TIME,
+    VAULT_CIPHER_SPEC,
+    open_vault,
+    seal_vault,
+)
 from .generator import audit_vault_entries, evaluate_strength
+from .importers import parse_credentials_csv
 from .totp import generate_totp, normalize_totp_secret
 
 DEFAULT_CATEGORIES = ("Login", "Finance", "Work", "Social", "Developer", "Wi-Fi", "Secure Note")
@@ -31,12 +39,16 @@ class VaultManager:
         vault_path: str | Path = "data/vault.kf",
         *,
         auto_lock_seconds: int = 300,
-        scrypt_n: int = SCRYPT_N,
+        kdf_time_cost: int = ARGON2_TIME,
+        kdf_memory_cost: int = ARGON2_MEMORY,
+        kdf_parallelism: int = ARGON2_PARALLELISM,
     ) -> None:
         self.vault_path = Path(vault_path)
         self.vault_path.parent.mkdir(parents=True, exist_ok=True)
         self.auto_lock_seconds = max(30, int(auto_lock_seconds))
-        self.scrypt_n = scrypt_n
+        self.kdf_time_cost = kdf_time_cost
+        self.kdf_memory_cost = kdf_memory_cost
+        self.kdf_parallelism = kdf_parallelism
 
         self._lock = threading.RLock()
         self._master_password: str | None = None
@@ -80,12 +92,19 @@ class VaultManager:
                 "unlocked": unlocked,
                 "auto_lock_seconds": self.auto_lock_seconds,
                 "lock_in_seconds": remaining,
+                "cipher_spec": VAULT_CIPHER_SPEC,
                 "vault_path": str(self.vault_path),
             }
 
     def _atomic_save(self) -> None:
         assert self._data is not None and self._master_password is not None
-        blob = seal_vault(self._data, self._master_password, scrypt_n=self.scrypt_n)
+        blob = seal_vault(
+            self._data,
+            self._master_password,
+            time_cost=self.kdf_time_cost,
+            memory_cost=self.kdf_memory_cost,
+            parallelism=self.kdf_parallelism,
+        )
         fd, tmp_name = tempfile.mkstemp(dir=str(self.vault_path.parent), prefix=".vault_", suffix=".tmp")
         try:
             os.fchmod(fd, 0o600)
@@ -174,6 +193,38 @@ class VaultManager:
                 added += 1
             self._atomic_save()
             return added
+
+    def import_csv_text(self, csv_text: str) -> dict[str, Any]:
+        parsed = parse_credentials_csv(csv_text)
+        now = _now_iso()
+        with self._lock:
+            self._require_unlocked()
+            assert self._data is not None
+            imported = 0
+            for item in parsed["entries"]:
+                entry = {
+                    "id": str(uuid.uuid4()),
+                    "title": item["title"],
+                    "username": item["username"],
+                    "password": item["password"],
+                    "url": item["url"],
+                    "category": item["category"],
+                    "notes": item["notes"],
+                    "totp_secret": item["totp_secret"],
+                    "favorite": item["favorite"],
+                    "created_at": now,
+                    "updated_at": now,
+                    "password_updated_at": now,
+                }
+                self._data["entries"].append(entry)
+                imported += 1
+            if imported > 0:
+                self._atomic_save()
+            return {
+                "imported": imported,
+                "skipped": parsed["skipped"],
+                "format": parsed["format"],
+            }
 
     def _require_unlocked(self) -> None:
         self._check_auto_lock()

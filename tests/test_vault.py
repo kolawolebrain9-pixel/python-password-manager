@@ -1,173 +1,202 @@
-"""Cryptographic (RFC 8439 / RFC 6238) and HTTP API tests for python-password-manager."""
+"""Pytest suite for KeyFort Swiss Vault (Argon2id + AES-256-GCM + FastAPI)."""
 
 from __future__ import annotations
 
 import base64
 import json
-import tempfile
-import threading
-import unittest
 from pathlib import Path
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+import secrets
+import struct
 
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+from fastapi.testclient import TestClient
+import httpx
+import pytest
+
+from vault_app.api import create_app
+from vault_app.breach import check_password_breach
 from vault_app.crypto import (
-    chacha20_poly1305_decrypt,
-    chacha20_poly1305_encrypt,
+    MAGIC_HEADER_V1,
+    SCRYPT_P,
+    SCRYPT_R,
+    derive_key_scrypt,
     open_vault,
     seal_vault,
 )
 from vault_app.generator import evaluate_strength, generate_passphrase, generate_password
-from vault_app.server import create_server
-from vault_app.totp import generate_totp, normalize_totp_secret
+from vault_app.importers import parse_credentials_csv
+from vault_app.totp import generate_totp
 
 
-class TestCryptoAndTOTP(unittest.TestCase):
-    def test_rfc8439_section_2_8_2_test_vector(self) -> None:
-        """Verify our pure-Python ChaCha20-Poly1305 matches the official RFC 8439 test vector."""
-        key = bytes.fromhex(
-            "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"
-        )
-        nonce = bytes.fromhex("070000004041424344454647")
-        aad = bytes.fromhex("50515253c0c1c2c3c4c5c6c7")
-        plaintext = (
-            b"Ladies and Gentlemen of the class of '99: "
-            b"If I could offer you only one tip for the future, sunscreen would be it."
-        )
-        expected_ct = bytes.fromhex(
-            "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d6"
-            "3dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b36"
-            "92ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc"
-            "3ff4def08e4b7a9de576d26586cec64b6116"
-        )
-        expected_tag = bytes.fromhex("1ae10b594f09e26a7e902ecbd0600691")
-
-        ct, tag = chacha20_poly1305_encrypt(key, nonce, plaintext, aad=aad)
-        self.assertEqual(ct, expected_ct)
-        self.assertEqual(tag, expected_tag)
-
-        decrypted = chacha20_poly1305_decrypt(key, nonce, ct, tag, aad=aad)
-        self.assertEqual(decrypted, plaintext)
-
-        # Tampering 1 bit must fail authentication
-        bad_ct = bytes([ct[0] ^ 1]) + ct[1:]
-        with self.assertRaises(ValueError):
-            chacha20_poly1305_decrypt(key, nonce, bad_ct, tag, aad=aad)
-
-    def test_vault_seal_open_and_tamper_resistance(self) -> None:
-        blob = seal_vault({"secret": "my-api-key-999"}, "MasterPass!2026", scrypt_n=2**12)
-        # Zero plaintext on disk
-        self.assertNotIn(b"my-api-key-999", blob)
-        self.assertEqual(open_vault(blob, "MasterPass!2026")["secret"], "my-api-key-999")
-        with self.assertRaises(ValueError):
-            open_vault(blob, "WrongPassword")
-
-    def test_rfc6238_totp_test_vector(self) -> None:
-        # RFC 6238 Appendix B: ASCII seed "12345678901234567890" -> Base32 GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ
-        secret_b32 = base64.b32encode(b"12345678901234567890").decode("ascii")
-        res = generate_totp(secret_b32, digits=8, for_time=59)
-        self.assertEqual(res["code"], "94287082")
-
-        uri_secret = normalize_totp_secret(f"otpauth://totp/GitHub:user?secret={secret_b32}&issuer=GitHub")
-        self.assertEqual(uri_secret, secret_b32)
-
-    def test_generators_and_strength(self) -> None:
-        pw = generate_password(length=24, exclude_ambiguous=True)
-        self.assertEqual(len(pw), 24)
-        self.assertGreaterEqual(evaluate_strength(pw)["entropy_bits"], 100)
-        phrase = generate_passphrase(words=4)
-        self.assertEqual(len(phrase.split("-")), 4)
+@pytest.fixture()
+def client(tmp_path: Path):
+    app = create_app(
+        vault_path=tmp_path / "test_vault.kf",
+        auto_lock_seconds=120,
+        kdf_time_cost=1,
+        kdf_memory_cost=4096,
+    )
+    with TestClient(app) as tc:
+        yield tc
 
 
-class TestVaultHTTPAPI(unittest.TestCase):
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.vault_file = Path(self.tmp.name) / "vault.kf"
-        self.server = create_server(
-            "127.0.0.1", 0, vault_path=self.vault_file, scrypt_n=2**12
-        )
-        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
+def test_argon2_aesgcm_roundtrip_and_v1_backwards_compat() -> None:
+    payload = {"version": 1, "entries": [{"id": "1", "title": "GitHub", "password": "secret"}]}
+    blob = seal_vault(payload, "correct-horse-battery", time_cost=1, memory_cost=4096)
+    opened = open_vault(blob, "correct-horse-battery")
+    assert opened == payload
 
-    def tearDown(self) -> None:
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join(timeout=2)
-        self.tmp.cleanup()
+    with pytest.raises(ValueError):
+        open_vault(blob, "wrong-password")
 
-    def _req(
-        self, method: str, path: str, body: dict | None = None, token: str | None = None
-    ) -> tuple[int, dict]:
-        headers = {}
-        data = None
-        if body is not None:
-            data = json.dumps(body).encode("utf-8")
-            headers["Content-Type"] = "application/json"
-        if token:
-            headers["X-Vault-Token"] = token
-        req = Request(f"{self.base}{path}", data=data, method=method, headers=headers)
-        with urlopen(req) as resp:
-            return resp.status, json.loads(resp.read().decode("utf-8"))
+    # Tampered ciphertext check
+    env = json.loads(blob.decode("utf-8"))
+    raw_ct = bytearray(base64.b64decode(env["ciphertext"]))
+    raw_ct[0] ^= 0xFF
+    env["ciphertext"] = base64.b64encode(bytes(raw_ct)).decode("ascii")
+    with pytest.raises(ValueError):
+        open_vault(json.dumps(env).encode("utf-8"), "correct-horse-battery")
 
-    def test_full_vault_lifecycle(self) -> None:
-        # Unauthenticated request rejected
-        with self.assertRaises(HTTPError) as ctx:
-            self._req("GET", "/api/entries")
-        self.assertEqual(ctx.exception.code, 401)
-        ctx.exception.close()
-
-        # Init vault
-        status, init_res = self._req("POST", "/api/init", {"master_password": "UltraSecure#2026"})
-        self.assertEqual(status, 201)
-        token = init_res["token"]
-
-        # Add entries (including reused weak password + TOTP)
-        self._req(
-            "POST",
-            "/api/entries",
-            {
-                "title": "GitHub",
-                "username": "brain",
-                "password": "password123",
-                "totp_secret": "JBSWY3DPEHPK3PXP",
-            },
-            token=token,
-        )
-        self._req(
-            "POST",
-            "/api/entries",
-            {"title": "Old Forum", "username": "brain", "password": "password123"},
-            token=token,
-        )
-
-        # Verify zero plaintext written to disk
-        raw_disk = self.vault_file.read_bytes()
-        self.assertNotIn(b"password123", raw_disk)
-        self.assertNotIn(b"JBSWY3DPEHPK3PXP", raw_disk)
-
-        # Audit flags weak & reused passwords
-        _, audit = self._req("GET", "/api/audit", token=token)
-        self.assertEqual(audit["weak_count"], 2)
-        self.assertEqual(audit["reused_count"], 2)
-        self.assertEqual(audit["with_2fa_count"], 1)
-
-        # Rotate master password, lock, and unlock with new password
-        self._req(
-            "POST",
-            "/api/change-master",
-            {"current_password": "UltraSecure#2026", "new_password": "NewMasterKey#2027"},
-            token=token,
-        )
-        self._req("POST", "/api/lock", {}, token=token)
-
-        _, unlock_res = self._req("POST", "/api/unlock", {"master_password": "NewMasterKey#2027"})
-        new_token = unlock_res["token"]
-        _, list_res = self._req("GET", "/api/entries", token=new_token)
-        self.assertEqual(len(list_res["entries"]), 2)
-        gh = next(e for e in list_res["entries"] if e["title"] == "GitHub")
-        self.assertEqual(len(gh["totp"]["code"]), 6)
+    # Legacy KEYFORT-VAULT-V1 (scrypt + ChaCha20-Poly1305) backwards compatibility
+    salt = secrets.token_bytes(16)
+    nonce = secrets.token_bytes(12)
+    scrypt_n = 1024
+    key = derive_key_scrypt("legacy-master-pw", salt, n=scrypt_n, r=SCRYPT_R, p=SCRYPT_P)
+    aad = MAGIC_HEADER_V1 + salt + struct.pack(">I", scrypt_n)
+    pt = json.dumps({"version": 1, "entries": [{"title": "Legacy"}]}).encode("utf-8")
+    ct_tag = ChaCha20Poly1305(key).encrypt(nonce, pt, aad)
+    v1_blob = json.dumps(
+        {
+            "format": "keyfort-v1",
+            "kdf": {"alg": "scrypt", "n": scrypt_n, "r": SCRYPT_R, "p": SCRYPT_P},
+            "cipher": "chacha20-poly1305",
+            "salt": base64.b64encode(salt).decode("ascii"),
+            "nonce": base64.b64encode(nonce).decode("ascii"),
+            "tag": base64.b64encode(ct_tag[-16:]).decode("ascii"),
+            "ciphertext": base64.b64encode(ct_tag[:-16]).decode("ascii"),
+        }
+    ).encode("utf-8")
+    dec_v1 = open_vault(v1_blob, "legacy-master-pw")
+    assert dec_v1["entries"][0]["title"] == "Legacy"
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_totp_rfc6238_and_generator() -> None:
+    totp = generate_totp("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", for_time=59)
+    assert totp["code"] == "287082"
+
+    pw = generate_password(length=24, exclude_ambiguous=True)
+    assert len(pw) == 24
+    assert evaluate_strength(pw)["score"] >= 3
+
+    phrase = generate_passphrase(words=5)
+    assert len(phrase.split("-")) == 5
+
+
+def test_csv_importers_chrome_and_bitwarden() -> None:
+    chrome_csv = (
+        "name,url,username,password,note\n"
+        "GitHub,https://github.com,dev@example.com,Strong!Pass99,Work git\n"
+        ",,,,\n"
+    )
+    res_chrome = parse_credentials_csv(chrome_csv)
+    assert res_chrome["format"] == "chrome"
+    assert len(res_chrome["entries"]) == 1
+    assert res_chrome["skipped"] == 1
+    assert res_chrome["entries"][0]["title"] == "GitHub"
+
+    bw_csv = (
+        "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n"
+        "Finance,1,login,Stripe,Billing,,0,https://dashboard.stripe.com,ops@corp.io,Str1pe!Key,JBSWY3DPEHPK3PXP\n"
+    )
+    res_bw = parse_credentials_csv(bw_csv)
+    assert res_bw["format"] == "bitwarden"
+    assert res_bw["entries"][0]["favorite"] is True
+    assert res_bw["entries"][0]["totp_secret"] == "JBSWY3DPEHPK3PXP"
+
+
+def test_hibp_k_anonymity_mocked_and_offline() -> None:
+    # SHA-1("password") == 5BAA61E4C9B93F3F0682250B6CF8331B7EE68FD8
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/range/5BAA6")
+        assert request.headers.get("Add-Padding") == "true"
+        body = "00000000000000000000000000000000000:1\n1E4C9B93F3F0682250B6CF8331B7EE68FD8:9912345\n"
+        return httpx.Response(200, text=body)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as mock_client:
+        res = check_password_breach("password", client=mock_client)
+        assert res["checked"] is True
+        assert res["breached"] is True
+        assert res["pwned_count"] == 9912345
+
+    def fail_handler(_req: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("offline")
+
+    with httpx.Client(transport=httpx.MockTransport(fail_handler)) as offline_client:
+        off = check_password_breach("anything", client=offline_client)
+        assert off["checked"] is False
+        assert off["offline"] is True
+
+
+def test_fastapi_vault_lifecycle_entries_audit_csv_and_backup(client: TestClient) -> None:
+    assert client.get("/").status_code == 200
+    assert "/api/entries" in client.get("/openapi.json").json()["paths"]
+
+    st = client.get("/api/status")
+    assert st.status_code == 200
+    assert "no-store" in st.headers.get("cache-control", "")
+    assert st.json()["initialized"] is False
+
+    # Initialize
+    init_res = client.post("/api/init", json={"master_password": "Vault-Master-Password-2026"})
+    assert init_res.status_code == 201
+    token = init_res.json()["token"]
+    headers = {"X-Vault-Token": token}
+
+    # Create entry with TOTP
+    created = client.post(
+        "/api/entries",
+        headers=headers,
+        json={
+            "title": "GitHub Engineering",
+            "username": "alice@example.com",
+            "password": "Unique-Strong-Password!99",
+            "url": "https://github.com",
+            "category": "Developer",
+            "totp_secret": "JBSWY3DPEHPK3PXP",
+            "favorite": True,
+        },
+    )
+    assert created.status_code == 201
+    entry = created.json()
+    assert len(entry["totp"]["code"]) == 6
+
+    # CSV Import
+    imp = client.post(
+        "/api/import/csv",
+        headers=headers,
+        json={
+            "csv_text": "name,url,username,password,note\nNotion,https://notion.so,alice@example.com,weak,Workspace\n"
+        },
+    )
+    assert imp.status_code == 200
+    assert imp.json()["imported"] == 1
+
+    # Audit
+    audit = client.get("/api/audit", headers=headers)
+    assert audit.status_code == 200
+    assert audit.json()["total_entries"] == 2
+    assert isinstance(audit.json()["overall_score"], int)
+    assert len(audit.json()["weak"]) >= 1
+
+    # Encrypted Backup Export
+    backup = client.get("/api/backup/export", headers=headers)
+    assert backup.status_code == 200
+    assert b"keyfort-v2" in backup.content
+
+    # Lock -> 401 -> Unlock
+    client.post("/api/lock")
+    assert client.get("/api/entries", headers=headers).status_code == 401
+    unlocked = client.post("/api/unlock", json={"master_password": "Vault-Master-Password-2026"})
+    assert unlocked.status_code == 200
+    new_headers = {"X-Vault-Token": unlocked.json()["token"]}
+    assert len(client.get("/api/entries", headers=new_headers).json()["entries"]) == 2

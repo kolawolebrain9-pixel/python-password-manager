@@ -1,131 +1,53 @@
-"""Authenticated encryption for KeyFort: scrypt KDF + RFC 8439 ChaCha20-Poly1305 (and optional AES-256-GCM)."""
+"""Authenticated vault cryptography: Argon2id + AES-256-GCM (V2) & legacy V1 support."""
 
 from __future__ import annotations
 
 import base64
 import hashlib
-import hmac
 import json
 import secrets
 import struct
 from typing import Any
 
-MAGIC_HEADER = b"KEYFORT-VAULT-V1"
-SCRYPT_N = 2**15  # 32,768 (memory-hard, ~32 MB RAM)
+from argon2.low_level import Type, hash_secret_raw
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
+
+MAGIC_HEADER_V1 = b"KEYFORT-VAULT-V1"
+MAGIC_HEADER_V2 = b"KEYFORT-VAULT-V2"
+
+VAULT_CIPHER_SPEC = "Argon2id (64 MiB) + AES-256-GCM"
+
+ARGON2_TIME = 3
+ARGON2_MEMORY = 65536  # 64 MiB
+ARGON2_PARALLELISM = 2
+
+SCRYPT_N = 2**15
 SCRYPT_R = 8
 SCRYPT_P = 1
 
 
-# ── Pure-Python RFC 8439 ChaCha20-Poly1305 ──────────────────────────────────
-
-def _rotl32(v: int, c: int) -> int:
-    return ((v << c) & 0xFFFFFFFF) | (v >> (32 - c))
-
-
-def _quarter_round(state: list[int], a: int, b: int, c: int, d: int) -> None:
-    state[a] = (state[a] + state[b]) & 0xFFFFFFFF
-    state[d] = _rotl32(state[d] ^ state[a], 16)
-    state[c] = (state[c] + state[d]) & 0xFFFFFFFF
-    state[b] = _rotl32(state[b] ^ state[c], 12)
-    state[a] = (state[a] + state[b]) & 0xFFFFFFFF
-    state[d] = _rotl32(state[d] ^ state[a], 8)
-    state[c] = (state[c] + state[d]) & 0xFFFFFFFF
-    state[b] = _rotl32(state[b] ^ state[c], 7)
-
-
-def _chacha20_block(key: bytes, counter: int, nonce: bytes) -> bytes:
-    constants = (0x61707865, 0x3320646E, 0x79622D32, 0x6B206574)
-    key_words = struct.unpack("<8I", key)
-    nonce_words = struct.unpack("<3I", nonce)
-    initial = list(constants + key_words + (counter & 0xFFFFFFFF,) + nonce_words)
-    working = list(initial)
-
-    for _ in range(10):
-        # Column rounds
-        _quarter_round(working, 0, 4, 8, 12)
-        _quarter_round(working, 1, 5, 9, 13)
-        _quarter_round(working, 2, 6, 10, 14)
-        _quarter_round(working, 3, 7, 11, 15)
-        # Diagonal rounds
-        _quarter_round(working, 0, 5, 10, 15)
-        _quarter_round(working, 1, 6, 11, 12)
-        _quarter_round(working, 2, 7, 8, 13)
-        _quarter_round(working, 3, 4, 9, 14)
-
-    out = [(working[i] + initial[i]) & 0xFFFFFFFF for i in range(16)]
-    return struct.pack("<16I", *out)
-
-
-def chacha20_xor(key: bytes, counter: int, nonce: bytes, data: bytes) -> bytes:
-    if len(key) != 32 or len(nonce) != 12:
-        raise ValueError("ChaCha20 requires a 32-byte key and 12-byte nonce.")
-    out = bytearray(len(data))
-    blk_idx = 0
-    for offset in range(0, len(data), 64):
-        ks = _chacha20_block(key, counter + blk_idx, nonce)
-        chunk = data[offset : offset + 64]
-        for i, b in enumerate(chunk):
-            out[offset + i] = b ^ ks[i]
-        blk_idx += 1
-    return bytes(out)
-
-
-def poly1305_mac(key: bytes, msg: bytes) -> bytes:
-    if len(key) != 32:
-        raise ValueError("Poly1305 requires a 32-byte one-time key.")
-    r = int.from_bytes(key[:16], "little") & 0x0FFFFFFC0FFFFFFC0FFFFFFC0FFFFFFF
-    s = int.from_bytes(key[16:32], "little")
-    p = (1 << 130) - 5
-    acc = 0
-    for offset in range(0, len(msg), 16):
-        block = msg[offset : offset + 16]
-        n = int.from_bytes(block + b"\x01", "little")
-        acc = ((acc + n) * r) % p
-    tag = (acc + s) & ((1 << 128) - 1)
-    return tag.to_bytes(16, "little")
-
-
-def _pad16(data: bytes) -> bytes:
-    rem = len(data) % 16
-    return b"" if rem == 0 else b"\x00" * (16 - rem)
-
-
-def chacha20_poly1305_encrypt(
-    key: bytes, nonce: bytes, plaintext: bytes, aad: bytes = b""
-) -> tuple[bytes, bytes]:
-    otk = _chacha20_block(key, 0, nonce)[:32]
-    ciphertext = chacha20_xor(key, 1, nonce, plaintext)
-    mac_data = (
-        aad
-        + _pad16(aad)
-        + ciphertext
-        + _pad16(ciphertext)
-        + struct.pack("<QQ", len(aad), len(ciphertext))
-    )
-    tag = poly1305_mac(otk, mac_data)
-    return ciphertext, tag
-
-
-def chacha20_poly1305_decrypt(
-    key: bytes, nonce: bytes, ciphertext: bytes, tag: bytes, aad: bytes = b""
+def derive_key_argon2id(
+    master_password: str,
+    salt: bytes,
+    *,
+    time_cost: int = ARGON2_TIME,
+    memory_cost: int = ARGON2_MEMORY,
+    parallelism: int = ARGON2_PARALLELISM,
 ) -> bytes:
-    otk = _chacha20_block(key, 0, nonce)[:32]
-    mac_data = (
-        aad
-        + _pad16(aad)
-        + ciphertext
-        + _pad16(ciphertext)
-        + struct.pack("<QQ", len(aad), len(ciphertext))
+    """Derive a 256-bit key using Argon2id."""
+    return hash_secret_raw(
+        secret=master_password.encode("utf-8"),
+        salt=salt,
+        time_cost=max(1, int(time_cost)),
+        memory_cost=max(1024, int(memory_cost)),
+        parallelism=max(1, int(parallelism)),
+        hash_len=32,
+        type=Type.ID,
     )
-    expected = poly1305_mac(otk, mac_data)
-    if not hmac.compare_digest(expected, tag):
-        raise ValueError("Vault authentication failed: invalid master password or corrupted vault.")
-    return chacha20_xor(key, 1, nonce, ciphertext)
 
 
-# ── Vault Envelope Seal / Open ──────────────────────────────────────────────
-
-def derive_key(
+def derive_key_scrypt(
     master_password: str,
     salt: bytes,
     *,
@@ -133,6 +55,7 @@ def derive_key(
     r: int = SCRYPT_R,
     p: int = SCRYPT_P,
 ) -> bytes:
+    """Derive a 256-bit key using scrypt (legacy KEYFORT-VAULT-V1)."""
     return hashlib.scrypt(
         master_password.encode("utf-8"),
         salt=salt,
@@ -148,39 +71,43 @@ def seal_vault(
     payload: dict[str, Any],
     master_password: str,
     *,
-    scrypt_n: int = SCRYPT_N,
+    time_cost: int = ARGON2_TIME,
+    memory_cost: int = ARGON2_MEMORY,
+    parallelism: int = ARGON2_PARALLELISM,
 ) -> bytes:
-    """Encrypt a JSON-serializable vault dictionary into an authenticated KeyFort envelope."""
+    """Encrypt a JSON-serializable vault dict using Argon2id + AES-256-GCM."""
     salt = secrets.token_bytes(16)
     nonce = secrets.token_bytes(12)
-    key = derive_key(master_password, salt, n=scrypt_n)
+    key = derive_key_argon2id(
+        master_password,
+        salt,
+        time_cost=time_cost,
+        memory_cost=memory_cost,
+        parallelism=parallelism,
+    )
     plaintext = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-
-    aad = MAGIC_HEADER + salt + struct.pack(">I", scrypt_n)
-    ciphertext, tag = chacha20_poly1305_encrypt(key, nonce, plaintext, aad=aad)
+    aad = MAGIC_HEADER_V2 + salt + struct.pack(">III", time_cost, memory_cost, parallelism)
+    ct_and_tag = AESGCM(key).encrypt(nonce, plaintext, aad)
 
     envelope = {
-        "format": "keyfort-v1",
-        "kdf": {"alg": "scrypt", "n": scrypt_n, "r": SCRYPT_R, "p": SCRYPT_P},
-        "cipher": "chacha20-poly1305",
+        "format": "keyfort-v2",
+        "kdf": {
+            "alg": "argon2id",
+            "t": time_cost,
+            "m": memory_cost,
+            "p": parallelism,
+        },
+        "cipher": "aes-256-gcm",
         "salt": base64.b64encode(salt).decode("ascii"),
         "nonce": base64.b64encode(nonce).decode("ascii"),
-        "tag": base64.b64encode(tag).decode("ascii"),
-        "ciphertext": base64.b64encode(ciphertext).decode("ascii"),
+        "ciphertext": base64.b64encode(ct_and_tag).decode("ascii"),
     }
     return json.dumps(envelope, indent=2).encode("utf-8")
 
 
-def open_vault(blob: bytes, master_password: str) -> dict[str, Any]:
-    """Verify and decrypt a KeyFort vault envelope using the master password."""
-    try:
-        envelope = json.loads(blob.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ValueError("Vault file is corrupted or not a valid KeyFort file.") from exc
-
-    if envelope.get("format") != "keyfort-v1" or envelope.get("cipher") != "chacha20-poly1305":
-        raise ValueError("Unsupported vault format or cipher.")
-
+def _open_v1(envelope: dict[str, Any], master_password: str) -> dict[str, Any]:
+    if envelope.get("cipher") != "chacha20-poly1305":
+        raise ValueError("Unsupported legacy vault cipher.")
     kdf = envelope.get("kdf") or {}
     scrypt_n = int(kdf.get("n", SCRYPT_N))
     scrypt_r = int(kdf.get("r", SCRYPT_R))
@@ -191,7 +118,56 @@ def open_vault(blob: bytes, master_password: str) -> dict[str, Any]:
     tag = base64.b64decode(envelope["tag"])
     ciphertext = base64.b64decode(envelope["ciphertext"])
 
-    key = derive_key(master_password, salt, n=scrypt_n, r=scrypt_r, p=scrypt_p)
-    aad = MAGIC_HEADER + salt + struct.pack(">I", scrypt_n)
-    plaintext = chacha20_poly1305_decrypt(key, nonce, ciphertext, tag, aad=aad)
+    key = derive_key_scrypt(master_password, salt, n=scrypt_n, r=scrypt_r, p=scrypt_p)
+    aad = MAGIC_HEADER_V1 + salt + struct.pack(">I", scrypt_n)
+    try:
+        plaintext = ChaCha20Poly1305(key).decrypt(nonce, ciphertext + tag, aad)
+    except InvalidTag as exc:
+        raise ValueError(
+            "Vault authentication failed: invalid master password or corrupted vault."
+        ) from exc
     return json.loads(plaintext.decode("utf-8"))
+
+
+def _open_v2(envelope: dict[str, Any], master_password: str) -> dict[str, Any]:
+    if envelope.get("cipher") != "aes-256-gcm":
+        raise ValueError("Unsupported vault cipher.")
+    kdf = envelope.get("kdf") or {}
+    time_cost = int(kdf.get("t", ARGON2_TIME))
+    memory_cost = int(kdf.get("m", ARGON2_MEMORY))
+    parallelism = int(kdf.get("p", ARGON2_PARALLELISM))
+
+    salt = base64.b64decode(envelope["salt"])
+    nonce = base64.b64decode(envelope["nonce"])
+    ct_and_tag = base64.b64decode(envelope["ciphertext"])
+
+    key = derive_key_argon2id(
+        master_password,
+        salt,
+        time_cost=time_cost,
+        memory_cost=memory_cost,
+        parallelism=parallelism,
+    )
+    aad = MAGIC_HEADER_V2 + salt + struct.pack(">III", time_cost, memory_cost, parallelism)
+    try:
+        plaintext = AESGCM(key).decrypt(nonce, ct_and_tag, aad)
+    except InvalidTag as exc:
+        raise ValueError(
+            "Vault authentication failed: invalid master password or corrupted vault."
+        ) from exc
+    return json.loads(plaintext.decode("utf-8"))
+
+
+def open_vault(blob: bytes, master_password: str) -> dict[str, Any]:
+    """Verify and decrypt a KeyFort V1 or V2 vault envelope."""
+    try:
+        envelope = json.loads(blob.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("Vault file is corrupted or not a valid KeyFort file.") from exc
+
+    fmt = envelope.get("format")
+    if fmt == "keyfort-v2":
+        return _open_v2(envelope, master_password)
+    if fmt == "keyfort-v1":
+        return _open_v1(envelope, master_password)
+    raise ValueError("Unsupported vault format.")
